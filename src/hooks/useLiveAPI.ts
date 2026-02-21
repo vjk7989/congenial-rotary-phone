@@ -25,6 +25,7 @@ export function useLiveAPI() {
   const [error, setError] = useState<string | null>(null);
   
   const sessionRef = useRef<any>(null);
+  const isSessionActiveRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const nextStartTimeRef = useRef<number>(0);
@@ -32,12 +33,13 @@ export function useLiveAPI() {
   const userTalkingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const stopAudio = useCallback(() => {
+    isSessionActiveRef.current = false;
     if (workletNodeRef.current) {
       workletNodeRef.current.disconnect();
       workletNodeRef.current = null;
     }
     if (audioContextRef.current) {
-      audioContextRef.current.close();
+      audioContextRef.current.close().catch(() => {});
       audioContextRef.current = null;
     }
     if (streamRef.current) {
@@ -88,10 +90,11 @@ export function useLiveAPI() {
         callbacks: {
           onopen: () => {
             setIsConnected(true);
+            isSessionActiveRef.current = true;
             setError(null);
             
             workletNode.port.onmessage = (e) => {
-              if (sessionRef.current) {
+              if (sessionRef.current && isSessionActiveRef.current) {
                 const inputData = e.data;
                 
                 // Detect user talking via volume threshold
@@ -111,12 +114,16 @@ export function useLiveAPI() {
                   pcmData[i] = Math.max(-1, Math.min(1, inputData[i])) * 0x7FFF;
                 }
                 
-                sessionRef.current.sendRealtimeInput({
-                  media: { 
-                    data: arrayBufferToBase64(pcmData.buffer), 
-                    mimeType: 'audio/pcm;rate=16000' 
-                  }
-                });
+                try {
+                  sessionRef.current.sendRealtimeInput({
+                    media: { 
+                      data: arrayBufferToBase64(pcmData.buffer), 
+                      mimeType: 'audio/pcm;rate=16000' 
+                    }
+                  });
+                } catch (err) {
+                  console.warn("Failed to send audio input:", err);
+                }
               }
             };
           },
@@ -174,12 +181,14 @@ export function useLiveAPI() {
           },
           onclose: () => {
             setIsConnected(false);
+            isSessionActiveRef.current = false;
             stopAudio();
           },
           onerror: (err) => {
             console.error("Live API Error:", err);
             setError("Connection error. Please try again.");
             setIsConnected(false);
+            isSessionActiveRef.current = false;
             stopAudio();
           }
         },
@@ -202,8 +211,13 @@ export function useLiveAPI() {
   }, [stopAudio]);
 
   const disconnect = useCallback(() => {
+    isSessionActiveRef.current = false;
     if (sessionRef.current) {
-      sessionRef.current.close();
+      try {
+        sessionRef.current.close();
+      } catch (err) {
+        console.warn("Error closing session:", err);
+      }
       sessionRef.current = null;
     }
     stopAudio();
@@ -211,11 +225,15 @@ export function useLiveAPI() {
   }, [stopAudio]);
 
   const sendTextMessage = useCallback((text: string) => {
-    if (sessionRef.current && isConnected) {
-      sessionRef.current.sendRealtimeInput({
-        text: text
-      });
-      setMessages(prev => [...prev, { role: 'user', text }]);
+    if (sessionRef.current && isConnected && isSessionActiveRef.current) {
+      try {
+        sessionRef.current.sendRealtimeInput({
+          text: text
+        });
+        setMessages(prev => [...prev, { role: 'user', text }]);
+      } catch (err) {
+        console.error("Failed to send text message:", err);
+      }
     }
   }, [isConnected]);
 
